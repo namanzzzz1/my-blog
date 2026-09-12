@@ -6,6 +6,8 @@
 <title>Naman Mittal — CS Engineer & Builder</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:ital,wght@0,400;0,700;1,400&family=Syne:wght@400;600;700;800&family=DM+Sans:wght@300;400;500&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vanta@0.5.24/dist/vanta.net.min.js"></script>
 <style>
   :root {
     --bg: #05070c;
@@ -36,6 +38,14 @@
     min-height: 100vh;
     overflow-x: hidden;
     cursor: none;
+  }
+
+  #vanta-bg {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    opacity: 0.82;
   }
 
   /* Custom cursor */
@@ -75,10 +85,7 @@
     content: '';
     position: fixed;
     inset: 0;
-    background-image:
-      linear-gradient(rgba(34, 62, 107, 0.04) 1px, transparent 1px),
-      linear-gradient(90deg, rgba(59,130,246,0.04) 1px, transparent 1px);
-    background-size: 60px 60px;
+    background: linear-gradient(180deg, rgba(5,7,12,0.12), rgba(5,7,12,0.58));
     pointer-events: none;
     z-index: 0;
   }
@@ -141,6 +148,7 @@
     filter: blur(90px);
     pointer-events: none;
   }
+  .hero-orb { display: none; }
   .orb1 { width: 600px; height: 600px; background: rgba(59,130,246,0.12); top: -100px; left: -100px; }
   .orb2 { width: 500px; height: 500px; background: rgba(6,182,212,0.08); bottom: -80px; right: -80px; }
   .orb3 { width: 300px; height: 300px; background: rgba(139,92,246,0.1); top: 30%; left: 50%; transform: translateX(-50%); }
@@ -678,7 +686,7 @@
   }
 
   /* ═══ FLOATING PARTICLES ═══ */
-  #particles { position: fixed; inset: 0; pointer-events: none; z-index: 1; }
+  #particles { display: none; }
 
   /* ═══ ANIMATIONS ═══ */
   @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -1024,6 +1032,7 @@
 
 <div id="cursor"></div>
 <div id="cursor-ring"></div>
+<div id="vanta-bg" aria-hidden="true"></div>
 <canvas id="particles"></canvas>
 
 <!-- NAV -->
@@ -1443,6 +1452,36 @@
 </footer>
 
 <script>
+// ═══ VANTA BACKGROUND ═══
+const vantaBackground = window.VANTA && VANTA.NET({
+  el: '#vanta-bg',
+  mouseControls: true,
+  touchControls: true,
+  gyroControls: false,
+  minHeight: 200,
+  minWidth: 200,
+  scale: 1,
+  scaleMobile: 1,
+  color: 0x2dd4bf,
+  backgroundColor: 0x05070c,
+  points: 10,
+  maxDistance: 20,
+  spacing: 18,
+  showDots: true
+});
+let vantaMode = 'idle';
+function setVantaMode(mode) {
+  if (!vantaBackground || vantaMode === mode) return;
+  vantaMode = mode;
+  const options = {
+    idle: { color: 0x2dd4bf, points: 10, maxDistance: 20 },
+    tracking: { color: 0x38bdf8, points: 14, maxDistance: 24 },
+    pinch: { color: 0xfbbf24, points: 18, maxDistance: 28 },
+    zoom: { color: 0xa78bfa, points: 16, maxDistance: 26 }
+  }[mode];
+  vantaBackground.setOptions(options);
+}
+
 // ═══ CUSTOM CURSOR ═══
 const cursor = document.getElementById('cursor');
 const ring = document.getElementById('cursor-ring');
@@ -1545,7 +1584,8 @@ function animParticles() {
   }
   requestAnimationFrame(animParticles);
 }
-animParticles();
+// Vanta owns the background animation; keeping the old particle loop dormant
+// avoids a second full-screen renderer competing with MediaPipe.
 
 // ═══ SCROLL REVEAL ═══
 const observer = new IntersectionObserver((entries) => {
@@ -1744,6 +1784,8 @@ document.body.appendChild(gestureCursor);
 let cvStream = null;
 let handLandmarker = null;
 let lastVideoTime = -1;
+let lastInferenceAt = 0;
+let lastPreviewAt = 0;
 let wasPinching = false;
 let lastTwoHandDist = null;
 let zoomLevel = 1;
@@ -1751,6 +1793,7 @@ let zoomLevel = 1;
 // Smoothed (low-pass filtered) landmark positions — raw per-frame hand
 // tracking is naturally jittery, so every gesture reads from these instead.
 let smIndexTip = null, smThumbTip = null, smWrist = null, smTwoHandDist = null;
+let lastWristY = null;
 const CURSOR_SMOOTHING = 0.35;
 const WRIST_SMOOTHING = 0.22;
 const ZOOM_SMOOTHING = 0.25;
@@ -1795,6 +1838,8 @@ async function startCV() {
     wasPinching = false;
     lastTwoHandDist = null;
     smIndexTip = smThumbTip = smWrist = smTwoHandDist = null;
+    lastWristY = null;
+    setVantaMode('tracking');
     cvPanel.classList.add('active');
     gestureCursor.classList.add('active');
     cvStatus.textContent = 'SHOW YOUR HAND';
@@ -1814,7 +1859,11 @@ function stopCV() {
   visionPoint = null;
   wasPinching = false;
   lastTwoHandDist = null;
+  lastInferenceAt = 0;
+  lastPreviewAt = 0;
   smIndexTip = smThumbTip = smWrist = smTwoHandDist = null;
+  lastWristY = null;
+  setVantaMode('idle');
   cvPanel.classList.remove('active');
   gestureCursor.classList.remove('active', 'pinching');
   cvStatus.textContent = 'VISION OFFLINE';
@@ -1827,12 +1876,18 @@ cvToggle.addEventListener('click', () => { cvActive ? stopCV() : startCV(); });
 function cvLoop() {
   if (!cvActive) return;
   const now = performance.now();
-  if (handLandmarker && cvVideo.currentTime !== lastVideoTime) {
+  // Hand inference is the expensive synchronous operation. A stable 15 FPS
+  // is responsive for gestures while leaving the main thread time for paint.
+  if (handLandmarker && cvVideo.currentTime !== lastVideoTime && now - lastInferenceAt >= 66) {
     lastVideoTime = cvVideo.currentTime;
+    lastInferenceAt = now;
     const result = handLandmarker.detectForVideo(cvVideo, now);
     processHands(result.landmarks || []);
   }
-  drawPreview();
+  if (now - lastPreviewAt >= 33) {
+    lastPreviewAt = now;
+    drawPreview();
+  }
   requestAnimationFrame(cvLoop);
 }
 
@@ -1841,9 +1896,11 @@ function processHands(hands) {
     wasPinching = false;
     lastTwoHandDist = null;
     smIndexTip = smThumbTip = smWrist = smTwoHandDist = null;
+    lastWristY = null;
     visionPoint = null;
     gestureCursor.style.opacity = '0';
     cvStatus.textContent = 'SHOW YOUR HAND';
+    setVantaMode('tracking');
     return;
   }
 
@@ -1853,6 +1910,8 @@ function processHands(hands) {
   smIndexTip = lerpPoint(smIndexTip, h[8], CURSOR_SMOOTHING);
   smThumbTip = lerpPoint(smThumbTip, h[4], CURSOR_SMOOTHING);
   smWrist = lerpPoint(smWrist, h[0], WRIST_SMOOTHING);
+  const wristDeltaY = lastWristY === null ? 0 : smWrist.y - lastWristY;
+  lastWristY = smWrist.y;
   const middleMCP = h[9];
 
   const mirroredX = 1 - smIndexTip.x; // mirror so it matches the preview
@@ -1871,6 +1930,7 @@ function processHands(hands) {
   const pinchDist = dist2D(smIndexTip, smThumbTip) / handScale;
   const isPinching = wasPinching ? pinchDist < 0.68 : pinchDist < 0.5;
   gestureCursor.classList.toggle('pinching', isPinching);
+  setVantaMode(isPinching ? 'pinch' : hands.length === 2 ? 'zoom' : 'tracking');
   if (isPinching && !wasPinching) {
     const el = document.elementFromPoint(screenX, screenY);
     if (el && el.id !== 'gestureCursor') {
@@ -1886,14 +1946,12 @@ function processHands(hands) {
   }
   wasPinching = isPinching;
 
-  // Raise/lower hand → scroll (deadzone in the middle so a resting hand does nothing)
-  if (!isPinching) {
-    const deadTop = 0.35, deadBottom = 0.65;
-    if (smWrist.y < deadTop) {
-      window.scrollBy(0, -(deadTop - smWrist.y) * 40);
-    } else if (smWrist.y > deadBottom) {
-      window.scrollBy(0, (smWrist.y - deadBottom) * 40);
-    }
+  // Wrist movement controls scroll direction. Downward movement scrolls down;
+  // upward movement scrolls up, without requiring the hand to cross a band.
+  if (!isPinching && Math.abs(wristDeltaY) > 0.004) {
+    const scrollStep = Math.max(-48, Math.min(48, wristDeltaY * 2200));
+    window.scrollBy({ top: scrollStep, left: 0, behavior: 'auto' });
+    cvStatus.textContent = scrollStep < 0 ? 'SCROLLING UP' : 'SCROLLING DOWN';
   }
 
   // Two hands spreading apart / coming together → zoom the page
